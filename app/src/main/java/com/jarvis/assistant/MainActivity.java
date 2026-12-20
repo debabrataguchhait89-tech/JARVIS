@@ -33,7 +33,7 @@ import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity {
     private static final int REQ_AUDIO = 71;
-    private EditText messageBox, geminiKeyBox;
+    private EditText messageBox;
     private TextView conversation, status;
     private TextToSpeech tts;
     private SpeechRecognizer speech;
@@ -142,27 +142,11 @@ public class MainActivity extends Activity {
     }
 
     private void showSettings() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        box.setPadding(dp(20), dp(10), dp(20), dp(5));
-        TextView note = new TextView(this);
-        note.setText("Paste your Gemini API key here. Keep it private. Get a key from Google AI Studio.");
-        note.setTextColor(Color.DKGRAY);
-        box.addView(note);
-        geminiKeyBox = new EditText(this);
-        geminiKeyBox.setHint("Gemini API key");
-        geminiKeyBox.setSingleLine(true);
-        geminiKeyBox.setText(prefs.getString("gemini_key", ""));
-        box.addView(geminiKeyBox);
         new android.app.AlertDialog.Builder(this)
             .setTitle("JARVIS Settings")
-            .setView(box)
-            .setPositiveButton("Save", (d, w) -> {
-                prefs.edit().putString("gemini_key", geminiKeyBox.getText().toString().trim()).apply();
-                setStatus("Gemini key saved on this phone.");
-                Toast.makeText(this, "Settings saved", Toast.LENGTH_SHORT).show();
-            })
-            .setNegativeButton("Cancel", null).show();
+            .setMessage("Backend: http://127.0.0.1:3000\\nKeep Termux backend running.")
+            .setPositiveButton("OK", null)
+            .show();
     }
 
     private void startListening() {
@@ -184,19 +168,16 @@ public class MainActivity extends Activity {
 
     private void askJarvis(String question) {
         if (question == null || question.trim().isEmpty()) return;
-        String key = prefs.getString("gemini_key", "");
         append("YOU: " + question);
         messageBox.setText("");
-        if (key.isEmpty()) {
-            append("JARVIS: Open Settings and add your Gemini API key first.");
-            setStatus("API key required");
-            return;
-        }
         setStatus("Thinking...");
         worker.execute(() -> {
             String answer;
-            try { answer = callGemini(key, question); }
-            catch (Exception ex) { answer = "Sorry, I could not connect. Check your internet and API key. Details: " + ex.getMessage(); }
+            try {
+                answer = callBackend(question);
+            } catch (Exception ex) {
+                answer = "Backend connection failed: " + ex.getMessage();
+            }
             final String response = answer;
             runOnUiThread(() -> {
                 append("JARVIS: " + response);
@@ -206,32 +187,35 @@ public class MainActivity extends Activity {
         });
     }
 
-    private String callGemini(String key, String prompt) throws Exception {
-        URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=" + key);
+    private String callBackend(String prompt) throws Exception {
+        URL url = new URL("http://127.0.0.1:3000/api/chat");
         HttpURLConnection conn = (HttpURLConnection) url.openConnection();
         conn.setRequestMethod("POST");
-        conn.setConnectTimeout(20000);
-        conn.setReadTimeout(30000);
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(90000);
         conn.setDoOutput(true);
         conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
-        JSONObject part = new JSONObject().put("text",
-            "You are JARVIS, a helpful personal assistant. Reply in the same language as the user (Bengali, Hindi, or English). Be concise and friendly. User says: " + prompt);
-        JSONObject body = new JSONObject()
-            .put("contents", new JSONArray().put(new JSONObject().put("parts", new JSONArray().put(part))));
-        byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
-        try (OutputStream out = conn.getOutputStream()) { out.write(bytes); }
+
+        JSONObject body = new JSONObject().put("message", prompt);
+        try (OutputStream out = conn.getOutputStream()) {
+            out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+        }
+
         int code = conn.getResponseCode();
         BufferedReader reader = new BufferedReader(new InputStreamReader(
-            code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(), StandardCharsets.UTF_8));
+            code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream(),
+            StandardCharsets.UTF_8));
         StringBuilder result = new StringBuilder();
         String line;
         while ((line = reader.readLine()) != null) result.append(line);
         reader.close();
         conn.disconnect();
+
         JSONObject json = new JSONObject(result.toString());
-        if (code < 200 || code >= 300) throw new Exception(json.optString("error", "HTTP " + code));
-        return json.getJSONArray("candidates").getJSONObject(0)
-            .getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text");
+        if (code < 200 || code >= 300) {
+            throw new Exception(json.optString("error", "HTTP " + code));
+        }
+        return json.optString("reply", "Empty response from JARVIS backend.");
     }
 
     private void append(String text) {
